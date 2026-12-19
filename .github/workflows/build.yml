@@ -10,28 +10,35 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Find and extract Gradle project
+        shell: bash
         run: |
+          set -e
+
           find_dir() {
-            find . -name settings.gradle \
+            find . -type f \( \
+              -name settings.gradle -o \
+              -name settings.gradle.kts \
+            \) \
               -not -path "*/.git/*" \
               -not -path "*/build/*" \
-              | head -n 1 | xargs -r dirname
+              -print -quit | xargs -r dirname
           }
 
           DIR=$(find_dir)
 
           if [ -z "$DIR" ]; then
-            ZIP=$(find . -maxdepth 3 -iname "*.zip" \
+            ZIP=$(find . -maxdepth 3 -type f -iname "*.zip" \
               -not -path "./.git/*" | head -n 1)
 
             if [ -n "$ZIP" ]; then
+              echo "Extracting: $ZIP"
               mkdir -p _project
               unzip -q -o "$ZIP" -d _project
               DIR=$(find_dir)
@@ -39,26 +46,31 @@ jobs:
           fi
 
           if [ -z "$DIR" ]; then
-            echo "Gradle project not found"
+            echo "ERROR: Gradle project not found"
             find . -maxdepth 4 -type f | head -n 100
             exit 1
           fi
 
           echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
-          echo "Project found: $DIR"
+          echo "Gradle project: $DIR"
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
-      - name: Install SDK packages
+      - name: Install Android SDK packages
+        shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          set -e
+          sdkmanager --licenses < <(yes) || true
+
           sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
@@ -71,36 +83,39 @@ jobs:
 
       - name: Check OAuth configuration
         env:
-          G: ${{ secrets.GOOGLE_CLIENT_ID }}
-          M: ${{ secrets.MS_CLIENT_ID }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          MS_CLIENT_ID: ${{ secrets.MS_CLIENT_ID }}
         run: |
-          if [ -n "$G" ]; then
+          if [ -n "$GOOGLE_CLIENT_ID" ]; then
             echo "Google Client ID configured"
           else
             echo "Google Client ID not configured"
           fi
 
-          if [ -n "$M" ]; then
+          if [ -n "$MS_CLIENT_ID" ]; then
             echo "Microsoft Client ID configured"
           else
             echo "Microsoft Client ID not configured"
           fi
 
-      - name: Fix ApiHubFragment Java errors
+      - name: Fix ApiHubFragment layout errors
+        shell: bash
         run: |
+          set -e
+
           FILE="$PROJECT_DIR/app/src/main/java/com/mailgen/app/ui/ApiHubFragment.java"
 
-          test -f "$FILE" || {
-            echo "ApiHubFragment.java not found"
+          if [ ! -f "$FILE" ]; then
+            echo "ERROR: ApiHubFragment.java not found"
             exit 1
-          }
+          fi
 
           sed -i \
-            -e 's/Ui\.linW(c, 1f, 0, 0, 6, 0, 0)/Ui.linW(c, 1f, 0, 0, 6, 0)/' \
-            -e 's/Ui\.linW(c, 1f, 6, 0, 0, 0, 0)/Ui.linW(c, 1f, 6, 0, 0, 0)/' \
+            -e 's/Ui\.linW(c, 1f, 0, 0, 6, 0, 0)/Ui.linW(c, 1f, 0, 0, 6, 0)/g' \
+            -e 's/Ui\.linW(c, 1f, 6, 0, 0, 0, 0)/Ui.linW(c, 1f, 6, 0, 0, 0)/g' \
             "$FILE"
 
-          echo "ApiHubFragment patched"
+          echo "ApiHubFragment layout patch applied"
 
       - name: Build debug APK
         working-directory: ${{ env.PROJECT_DIR }}
@@ -114,7 +129,13 @@ jobs:
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK"
+
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK was not generated"
+            exit 1
+          fi
+
+          echo "APK successfully generated:"
           ls -lh "$APK"
 
       - name: Upload APK
@@ -123,3 +144,4 @@ jobs:
           name: MailGen-5.2-debug-APK
           path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
